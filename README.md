@@ -7,6 +7,7 @@ Transforme n'importe quelle vidéo en **cartouche Game Boy Advance** jouable (é
 ## ✨ Fonctionnalités
 
 - 🎞️ **Page web** : glisse un MP4/WebM/MOV, règle l'image et le son, ⚡ aperçu de 10 s, 🎬 conversion complète, 💾 téléchargement du `.gba`.
+- ⚡ **Conversion rapide** : les images d'un MP4 sont décodées directement (bien plus vite que le temps réel, sans image sautée) et encodées en parallèle sur plusieurs cœurs — 10 min de vidéo 720p en ≈ 35 s.
 - 🎮 **Aperçu fidèle** : la page simule le lecteur GBA (même décodeur, même HUD, mêmes commandes) dans une console cliquable.
 - 💾 **Jauge de cartouche en direct**, dès que la vidéo est chargée : image / son / lecteur / place libre sur 32 Mo, mise à jour à chaque réglage. Le son est calculé exactement ; l'image est estimée en encodant 6 extraits de 10 images répartis dans la vidéo (écart mesuré : 0 à 6 %, compensé par une marge).
 - 🪄 **Optimiser pour la cartouche** : cherche les plus beaux réglages qui remplissent au mieux 32 Mo — monte la qualité, la taille d'image, la fluidité et le son s'il reste de la place, les baisse juste ce qu'il faut sinon ; découpe si même le minimum ne tient pas.
@@ -49,8 +50,10 @@ web/            page + module partagé
   gbav.js         format, encodeur (quantification vectorielle), décodeur, ADPCM, ROM
   preview.js      simulateur du lecteur GBA (copie fidèle de player/main.c)
   worker.js       encodage en arrière-plan
-  app.js          interface (extraction des images via <video>)
-  audio.js        son : lecture en continu de la piste MP4 + décodeur WebCodecs (repli WebAudio)
+  app.js          interface, conversion répartie sur plusieurs workers (un GOP de ≈ 3 s chacun)
+  mp4.js          lecture des tables d'un MP4 (où est chaque paquet d'image et de son)
+  video.js        images : décodeur WebCodecs, sans attendre le temps réel (repli : lecture <video>)
+  audio.js        son : décodeur WebCodecs, rééchantillonné au fil de l'eau (repli WebAudio)
   player.gba      lecteur compilé (produit par tools/build-player.mjs)
 player/         lecteur GBA en C (sans bibliothèque)
   main.c          décodage, son DMA, HUD en sprites, navigation

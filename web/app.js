@@ -6,6 +6,7 @@ import {
 } from './gbav.js';
 import { GbaPlayer, KEY } from './preview.js';
 import { decodeAudioTrack } from './audio.js';
+import { openVideoFast, decodeVideo, makeFrameGrabber } from './video.js';
 
 const $ = (id) => document.getElementById(id);
 const player = new GbaPlayer($('screen'));
@@ -398,40 +399,68 @@ async function convert(quick) {
   }
 }
 
+const POOL = Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 4) - 2));   // workers d'encodage
+
 /** Encode [start, start+dur] et renvoie { rom, stats, dur, audio }. */
 async function convertRange(s, start, dur, label, quick = false) {
   const v = $('srcvideo');
   const { size, vpf, fps, keyInterval } = derive(s);
   const total = Math.max(1, Math.floor(dur * fps));
   const t0 = performance.now();
-  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  let encoded = 0, sent = 0, waiters = [];
-  const done = new Promise((resolve, reject) => {
-    worker.onmessage = (e) => {
+  const opts = { width: size.width, height: size.height, vblanksPerFrame: vpf, keyInterval, quality: s.quality };
+  // plusieurs workers : chaque groupe d'images (GOP, ≈ 3 s) est indépendant et part dans le moins occupé
+  const n = Math.min(POOL, Math.ceil(total / keyInterval));
+  const workers = Array.from({ length: n }, () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }));
+  const load = new Array(n).fill(0), results = [];
+  let encoded = 0, sent = 0, inflight = 0, gi = 0, shown = -1, gop = [], waiters = [], failure = null;
+  const wakeAll = () => { const w = waiters; waiters = []; w.forEach((f) => f()); };
+  const fail = (err) => { failure = failure || err; wakeAll(); };
+  workers.forEach((w, wi) => {
+    w.onmessage = (e) => {
       const m = e.data;
-      if (m.type === 'progress') { encoded = m.encoded; waiters.forEach((w) => w()); waiters = []; progress(); }
-      else if (m.type === 'recon') { overlay(null); player.showRaw(m.pix, size.width, size.height); }
-      else if (m.type === 'done') resolve(m);
-      else if (m.type === 'error') reject(new Error(m.message));
+      if (m.type === 'gopDone') {
+        results[m.index] = m; load[wi]--; inflight--; encoded += m.frames.length;
+        if (m.index > shown) { shown = m.index; overlay(null); player.showRaw(m.recon, size.width, size.height); }
+        progress(); wakeAll();
+      } else if (m.type === 'done') { w.resolveDone?.(m); }
+      else if (m.type === 'error') fail(new Error(m.message));
     };
-    worker.onerror = (e) => reject(new Error(e.message || 'erreur du worker'));
+    w.onerror = (e) => fail(new Error(e.message || 'erreur du worker'));
   });
+  const sendGop = () => {
+    if (!gop.length) return;
+    let wi = 0; for (let i = 1; i < n; i++) if (load[i] < load[wi]) wi = i;
+    load[wi]++; inflight++;
+    workers[wi].postMessage({ type: 'gop', opts, index: gi++, frames: gop }, gop);
+    gop = [];
+  };
+  const waitFor = async (cond) => { while (!cond()) { if (failure) throw failure; await new Promise((r) => waiters.push(r)); } if (failure) throw failure; };
   const progress = () => {
     const p = (encoded + sent) / 2 / total;
     const el = (performance.now() - t0) / 1000;
     const eta = p > 0.02 ? Math.round(el / p - el) : null;
     status(`⏳ ${label} : ${Math.min(100, Math.round(p * 100))} %${eta != null ? ` · encore ≈ ${fmtDur(eta)}` : ''}`, p * 100);
   };
-  worker.postMessage({ type: 'start', opts: { width: size.width, height: size.height, vblanksPerFrame: vpf, keyInterval, quality: s.quality } });
   try {
     let audioErr = null;
     const audioP = s.spv ? extractAudio(start, dur, s.spv, s.normalize, quick).catch((err) => { console.warn(err); audioErr = err; return null; }) : Promise.resolve(null);
-    await extractFrames(v, {
+    const sink = {
       ...size, fps, start, total,
-      onFrame: (data) => { worker.postMessage({ type: 'frame', data: data.buffer }, [data.buffer]); sent++; progress(); },
-      shouldWait: () => sent - encoded > keyInterval * 2 + 8,
-      wait: () => new Promise((r) => waiters.push(r)),
-    });
+      onFrame: (data) => { gop.push(data.buffer); sent++; if (gop.length === keyInterval) sendGop(); progress(); },
+      // l'encodage est en retard : on attend qu'un worker se libère (la mémoire reste bornée)
+      shouldWait: () => inflight >= n + 2,
+      wait: () => waitFor(() => inflight < n + 2),
+    };
+    let fast = await openVideoFast(file);
+    if (fast) {
+      try { await extractFramesFast(fast, sink); } catch (err) {
+        if (sent || failure) throw err;
+        console.warn('décodage rapide en échec, lecture classique :', err); fast = null;   // rien d'envoyé : on peut se rabattre
+      }
+    }
+    if (!fast) await extractFrames(v, sink);
+    sendGop();
+    await waitFor(() => inflight === 0);
     // le son se décode en parallèle des images ; on affiche où il en est s'il reste à attendre
     const tick = setInterval(() => {
       const p = audioProgress;
@@ -440,15 +469,24 @@ async function convertRange(s, start, dur, label, quick = false) {
     let audio;
     try { audio = await audioP; } finally { clearInterval(tick); }
     if (s.spv && !audio) warnings.push(`🔇 son illisible (${audioErr?.message || 'format inconnu'}) : cartouche muette`);
+    // assemblage (dans un worker : l'ADPCM d'un long son prend un moment)
+    const frames = [], stats = { blocks: [0, 0, 0, 0], videoBytes: 0, sse: 0, px: 0 };
+    for (const r of results) {
+      frames.push(...r.frames);
+      r.stats.blocks.forEach((b, i) => { stats.blocks[i] += b; });
+      stats.videoBytes += r.stats.videoBytes; stats.sse += r.stats.sse; stats.px += r.stats.px;
+    }
     const title = s.title ? renderTitle(s.title) : null;
-    worker.postMessage({ type: 'finish', audio: audio?.buffer ?? null, spv: audio ? s.spv : 0, title: title?.buffer ?? null },
-      [audio?.buffer, title?.buffer].filter(Boolean));
-    const res = await done;
+    const done = new Promise((res) => { workers[0].resolveDone = res; });
+    workers[0].postMessage({ type: 'assemble', opts, frames, stats, audio: audio?.buffer ?? null, spv: audio ? s.spv : 0, title: title?.buffer ?? null },
+      [...frames, audio?.buffer, title?.buffer].filter(Boolean));
+    const res = await Promise.race([done, waitFor(() => false)]);
     const bin = await getPlayer();
     const rom = buildRom(bin, buildContainer([new Uint8Array(res.video)]));
-    return { rom, stats: res.stats, dur, audio: !!audio, bytesPerSec: (rom.length - bin.length) / dur };
+    const psnr = stats.px ? 10 * Math.log10(961 / (stats.sse / stats.px)) : 0;
+    return { rom, stats: { blocks: stats.blocks, psnr }, dur, audio: !!audio, bytesPerSec: (rom.length - bin.length) / dur, fast: !!fast };
   } finally {
-    worker.terminate();
+    workers.forEach((w) => w.terminate());
   }
 }
 
@@ -463,6 +501,34 @@ function makeGrabber(v, size) {
     sctx.drawImage(big, 0, 0, W, H);
     return sctx.getImageData(0, 0, W, H).data;
   };
+}
+
+/**
+ * Décodage rapide (WebCodecs) : chaque image GBA reprend l'image source affichée à cet instant,
+ * comme le ferait la lecture, mais sans attendre le temps réel.
+ */
+async function extractFramesFast(fast, o) {
+  const { fps, start, total } = o;
+  const grab = makeFrameGrabber(o);
+  let next = 0, prev = null, prevPix = null;
+  const emitPrev = async () => {
+    if (!prevPix) prevPix = await grab(prev);
+    o.onFrame(new Uint8ClampedArray(prevPix));
+    next++;
+    if (o.shouldWait()) await o.wait();
+  };
+  try {
+    await decodeVideo(file, fast, start, start + total / fps, async (f, t) => {
+      if (!prev) { prev = f; return true; }        // la toute première image vaut pour le début
+      while (next < total && start + next / fps < t - 1e-4) await emitPrev();
+      prev.close(); prev = f; prevPix = null;
+      return next < total;
+    });
+    while (next < total && prev) await emitPrev();
+    if (next < total) throw new Error('aucune image décodée');
+  } finally {
+    prev?.close();
+  }
 }
 
 /** Lit la vidéo (accélérée, muette) et capture une image à chaque instant voulu. */

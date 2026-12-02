@@ -242,7 +242,7 @@ export class GbavEncoder {
     this.lambda = lambdaFor(o.quality ?? 5);
     this.maxTrain = o.maxTrain ?? 8192;
     this.iters = o.iters ?? 7;
-    this.rng = mulberry32(0x6BA);
+    this.gopIndex = 0;         // n° du prochain groupe d'images (GOP) : sert de graine au hasard
     this.gop = [];
     this.frames = [];          // octets de chaque image encodée
     this.prevSrc = null;
@@ -255,21 +255,28 @@ export class GbavEncoder {
 
   /** Ajoute une image RGBA (Uint8ClampedArray w*h*4) ou RGB (w*h*3). */
   pushFrame(px) {
+    this.gop.push(this.toWorking(px));
+    if (this.gop.length >= this.keyInterval) this.flushGop();
+  }
+
+  /** RGBA/RGB 8 bits → RGB pondéré en flottants (espace de travail de l'encodeur). */
+  toWorking(px) {
     const n = this.w * this.h, stride = px.length === n * 4 ? 4 : 3;
     const f = new Float32Array(n * 3);
     const k = 31 / 255;
     for (let i = 0, s = 0, o = 0; i < n; i++, s += stride, o += 3) {
       f[o] = px[s] * k * SW[0]; f[o + 1] = px[s + 1] * k * SW[1]; f[o + 2] = px[s + 2] * k * SW[2];
     }
-    this.gop.push(f);
-    if (this.gop.length >= this.keyInterval) this.flushGop();
+    return f;
   }
 
   flushGop() {
     const gop = this.gop; if (!gop.length) return;
     this.gop = [];
     const { w, bw, bh } = this;
-    const rngT = this.rng;
+    // un hasard propre à chaque GOP : le résultat est le même qu'on encode les GOP
+    // à la suite ou en parallèle sur plusieurs workers
+    const rngT = mulberry32((0x6BA + Math.imul(this.gopIndex++, 0x9E3779B1)) >>> 0);
     const r4 = new Reservoir(this.maxTrain, rngT), r1 = new Reservoir(this.maxTrain, rngT);
     const trainT = 2.5 * 16;
     let prev = null;
@@ -410,6 +417,25 @@ export class GbavEncoder {
       out[i] = rgb555(Math.round(r[i * 3] / SW[0]), Math.round(r[i * 3 + 1] / SW[1]), Math.round(r[i * 3 + 2] / SW[2]));
     }
     return out;
+  }
+
+  /**
+   * Encode un GOP isolé (encodage parallèle) : `frames` = images RGBA, `index` = n° du GOP.
+   * @returns {{frames: Uint8Array[], stats: object, recon: Uint16Array}}
+   */
+  encodeGop(frames, index) {
+    this.gopIndex = index;
+    this.frames = []; this.stats = { blocks: [0, 0, 0, 0], videoBytes: 0, sse: 0, px: 0 };
+    for (const f of frames) { this.gop.push(this.toWorking(f)); }
+    this.flushGop();
+    return { frames: this.frames, stats: this.stats, recon: this.reconToRGB555() };
+  }
+
+  /** Assemble une vidéo à partir d'images déjà encodées (GOP par GOP, dans l'ordre). */
+  static assemble(opts, frames, stats, o) {
+    const e = new GbavEncoder(opts);
+    e.frames = frames; e.stats = stats;
+    return e.finish(o);
   }
 
   /** PSNR moyen (dB) sur l'échelle 5 bits. */
