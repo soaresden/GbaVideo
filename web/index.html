@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GBA Vidéo — tes vidéos en cartouche Game Boy Advance</title>
+  <meta name="description" content="Convertis une vidéo en ROM Game Boy Advance jouable, avec aperçu fidèle avant export.">
+  <meta name="theme-color" content="#171433">
+  <meta property="og:title" content="📼 GBA Vidéo">
+  <meta property="og:description" content="Convertis une vidéo en cartouche Game Boy Advance, avec aperçu fidèle avant export. Tout se passe dans le navigateur.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📼</text></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>📼 GBA Vidéo</h1>
+    <p>Transforme une vidéo en cartouche Game Boy Advance — avec un aperçu fidèle avant d'exporter</p>
+  </header>
+
+  <main>
+    <section class="panel" id="left">
+      <label id="drop" class="drop">
+        <input type="file" id="file" accept="video/*,.gba,.mkv,.avi" hidden>
+        <span class="drop-icon">🎞️</span>
+        <span class="drop-text"><b>Glisse une vidéo ici</b><br><small>ou clique pour choisir — MP4, WebM, MOV… ou une .gba déjà faite</small></span>
+      </label>
+
+      <div id="source" class="source" hidden>
+        <video id="srcvideo" muted playsinline controls preload="auto"></video>
+        <div class="srcmeta">
+          <div id="srcname" class="srcname"></div>
+          <div id="srcinfo" class="muted"></div>
+          <button id="change" class="link">🔁 Changer de vidéo</button>
+        </div>
+      </div>
+
+      <nav class="tabs" role="tablist">
+        <button class="on" data-tab="image">🖼️ Image</button>
+        <button data-tab="son">🔊 Son</button>
+        <button data-tab="carto">💾 Cartouche</button>
+      </nav>
+
+      <div class="tabbody">
+        <div class="tab on" id="tab-image">
+          <div class="row"><span>Taille</span>
+            <div class="seg" data-set="width">
+              <button data-val="120" class="on" title="120 px agrandis ×2 : pixels nets, fichier léger">🧱 Compacte ×2</button>
+              <button data-val="160" title="160 px agrandis ×1,5 : plus de détails, fichier plus gros">🔍 Détaillée ×1,5</button>
+            </div>
+          </div>
+          <div class="row"><span>Cadrage</span>
+            <div class="seg" data-set="mode">
+              <button data-val="fit" class="on">🎬 Bandes noires</button>
+              <button data-val="fill">✂️ Plein écran</button>
+            </div>
+          </div>
+          <div class="row"><span>Fluidité</span>
+            <div class="seg" data-set="fps">
+              <button data-val="10">10</button><button data-val="12">12</button>
+              <button data-val="15" class="on">15</button><button data-val="20">20</button>
+              <button data-val="30">30</button>
+            </div>
+            <small class="muted">i/s</small>
+          </div>
+          <div class="row"><span>Qualité</span>
+            <input type="range" id="quality" min="1" max="10" value="5">
+            <b id="qlabel" class="qlabel">5</b>
+          </div>
+        </div>
+
+        <div class="tab" id="tab-son">
+          <div class="row"><span>Son</span>
+            <div class="seg" data-set="spv">
+              <button data-val="0">🔇 Muet</button>
+              <button data-val="176">10 kHz</button>
+              <button data-val="224" class="on">13 kHz</button>
+              <button data-val="304">18 kHz</button>
+            </div>
+          </div>
+          <div class="row"><span>Volume</span>
+            <label class="check"><input type="checkbox" id="normalize" checked> 📢 Monter le son au maximum sans saturer</label>
+          </div>
+          <p class="muted small">Le son est compressé en ADPCM 4 bits et joué en 8 bits par la console : 13 kHz suffit pour des voix et des dessins animés.</p>
+        </div>
+
+        <div class="tab" id="tab-carto">
+          <div class="row"><span>Titre</span><input type="text" id="title" maxlength="40" placeholder="Titre affiché en haut de l'écran"></div>
+          <div class="row"><span>Sauts</span>
+            <div class="seg" data-set="key">
+              <button data-val="2">2 s</button><button data-val="3" class="on">3 s</button><button data-val="5">5 s</button>
+            </div>
+            <small class="muted">précision des sauts</small>
+          </div>
+          <div class="row" title="Une cartouche contient au plus 32 Mo : trop long ? découpe la vidéo en parties de même durée, une ROM par partie"><span>Découper</span>
+            <div class="stepper"><button id="partsMinus" aria-label="Moins">−</button><b id="partsVal">1 cartouche</b><button id="partsPlus" aria-label="Plus">+</button></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="quick" class="btn" disabled title="Encode 10 s à partir de la position de la vidéo d'origine">⚡ Aperçu 10 s</button>
+        <button id="full" class="btn primary" disabled>🎬 Convertir tout</button>
+      </div>
+
+      <div class="progress" id="progress"><div id="pbar"></div><span id="ptext">Choisis une vidéo pour commencer</span></div>
+
+      <div class="gauge" id="gauge" hidden>
+        <div class="gauge-head"><span>💾 Cartouche <small class="muted">32 Mo</small></span><span id="gtext"></span></div>
+        <div class="gauge-bar" id="gbar">
+          <div class="gseg gv" id="gv" title="Image"></div><div class="gseg ga" id="ga" title="Son"></div><div class="gseg gp" id="gp" title="Lecteur"></div>
+          <i class="glimit" id="glimit" hidden></i>
+        </div>
+        <div class="glegend" id="glegend"></div>
+        <div class="gfix" id="gfix" hidden>
+          <button id="fit" class="btn small" title="Cherche les plus beaux réglages qui remplissent au mieux une cartouche de 32 Mo">🪄 Optimiser pour la cartouche</button>
+          <button id="split" class="btn small">✂️ Couper en <b id="splitn">2</b> cartouches</button>
+        </div>
+        <div id="stats" class="stats"></div>
+      </div>
+
+      <div id="downloads" class="downloads">
+        <button id="download" class="btn success" disabled>💾 Télécharger la ROM .gba</button>
+      </div>
+    </section>
+
+    <section id="right">
+      <div class="console" id="console">
+        <button class="sh shl" data-k="L">L</button>
+        <button class="sh shr" data-k="R">R</button>
+        <div class="dpad">
+          <button data-k="UP" class="d-up" aria-label="Haut">▲</button>
+          <button data-k="LEFT" class="d-left" aria-label="Gauche">◀</button>
+          <button data-k="RIGHT" class="d-right" aria-label="Droite">▶</button>
+          <button data-k="DOWN" class="d-down" aria-label="Bas">▼</button>
+          <span class="d-center"></span>
+        </div>
+        <div class="bezel">
+          <div class="screen-wrap">
+            <canvas id="screen" width="240" height="160"></canvas>
+            <div id="overlay" class="overlay"><span>✨ Glisse une vidéo pour voir le rendu GBA</span></div>
+          </div>
+          <div class="brand">GBA VIDÉO <span>maison</span></div>
+        </div>
+        <div class="ab">
+          <button data-k="B" class="btn-b">B</button>
+          <button data-k="A" class="btn-a">A</button>
+        </div>
+        <div class="ss">
+          <button data-k="SELECT">SELECT</button>
+          <button data-k="START">START</button>
+        </div>
+      </div>
+      <div class="help">
+        <span><kbd>Espace</kbd> lecture/pause</span>
+        <span><kbd>◀</kbd><kbd>▶</kbd> ±10 s · maintenir = barre</span>
+        <span><kbd>L</kbd><kbd>R</kbd> ±1 min</span>
+        <span><kbd>▲</kbd><kbd>▼</kbd> volume</span>
+        <span><kbd>S</kbd> HUD fixe · <kbd>B</kbd> masquer</span>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

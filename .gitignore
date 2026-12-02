@@ -1,0 +1,8 @@
+player/build/
+node_modules/
+*.mp4
+*.mkv
+.claude/
+# les ROMs produites ne sont pas versionnées, sauf le lecteur utilisé par la page
+*.gba
+!web/player.gba

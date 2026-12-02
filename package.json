@@ -1,0 +1,12 @@
+{
+  "name": "gba-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Convertisseur vidéo → ROM Game Boy Advance, avec lecteur et aperçu web",
+  "type": "module",
+  "scripts": {
+    "build:player": "node tools/build-player.mjs",
+    "convert": "node tools/convert.mjs",
+    "serve": "node tools/serve.mjs"
+  }
+}
